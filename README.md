@@ -19,6 +19,7 @@
 | [Huawei MatePad Pro 10.8 WiFi（MRX-W19）](https://github.com/qwe28256/IonStack-HW/releases/tag/MRX-W19_WiFi) | HarmonyOS 4.2.0.208（104.2.0.208C00） | 5.10.43 | OK |
 | [Huawei Mate 40 Pro 5G（NOH-AN00）※](https://github.com/qwe28256/IonStack-HW/releases/tag/NOH-AN00_5G) | HarmonyOS 4.0.0.136 | 5.10.43 | [OK](https://github.com/LuckyEnough-Z/NOH-AN00-temp-root-magisk) |
 | [Huawei Mate 30 Pro 4G（LIO-AL00）※](https://github.com/qwe28256/IonStack-HW/releases/tag/LIO-AL00_4G) | HarmonyOS 4.2.0.136 | 5.10.43 | [OK](https://github.com/djakh564/LIO-AL00-Proot) |
+| [Huawei Mate 30 5G（TAS-AN00）](docs/TAS-AN00.md) | HarmonyOS 4.2.0.136（104.2.0.136C00） | 5.10.43 | OK |
 | [HONOR 30 Pro（EBG-AN00）※](https://github.com/qwe28256/IonStack-HW/releases/tag/EBG-AN00_5G) | HarmonyOS 4.2.0.121 | 5.10.43 | [OK](https://github.com/WM-BT/IonStack-EBG) |
 | [HONOR V30 Pro（OXF-AN10）※](https://github.com/qwe28256/IonStack-HW/releases/tag/OXF-AN10_5G) | HarmonyOS 4.0.0.118 | 5.10.43 | [OK](https://github.com/jacket98/oxf-an10-port) |
 
