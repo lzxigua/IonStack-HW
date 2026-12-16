@@ -205,6 +205,74 @@ cfi misc_fops mismatch ret=-1 ... errno=25
 **建议在系统刚启动、内存较空闲的窗口内运行。** 另外该状态下 `system_server`
 自身也会因 `OutOfMemoryError`（`Committed_AS` 达 251GB）重启，会干扰测试判断。
 
+## 内核模块加载（2026-12-16 验证通过）
+
+`sig_enforce` 在链内被清零，之后**任意未签名 .ko 都能加载**。实测：
+
+```
+[+] gate: sig_enforce=0 (w=4) modules_disabled=0 (w=4) blacklist=0
+$ insmod /data/local/tmp/hello.ko ; echo rc=$?
+rc=0
+$ cat /proc/modules | grep hello
+hello 16384 0 - Live 0x0000000000000000 (OE)
+$ dmesg | grep HELLO_TAS
+[ 5149.193084] HELLO_TAS: module loaded, kernel 5.10.43
+```
+
+`(OE)` = 未签名，与 P50 Pro 的 `kernelsu.ko` 相同，不影响加载。
+连续 `insmod`/`rmmod` 各两轮均返回 0，无 panic。
+
+### 三个门的地址（本机 kallsyms，与 EBG-AN00 完全相同）
+
+| 符号 | 相对偏移 | 说明 |
+|---|---|---|
+| `sig_enforce` | `0x03834858` | 写 4 字节 0 后未签名模块放行 |
+| `modules_disabled` | `0x03df5c14` | 本机默认已是 0 |
+| `module_blacklist` | `0x03df5c18` | 只读检查，本机为 0 |
+
+`fops.c` 的 `gate:` 块在 `ADB_VERIFY` 之后执行 —— 此时 ashmem fd 仍被劫持，
+configfs 原语可用；再晚就不行了。
+
+### 编译验证：HS 4.2 源码 + 本机 NDK clang 即可
+
+源码树 `TAS-AL00_HarmonyOS4.2.0_Opensource` 的 `kernel/` 是 **5.10.43**，
+与设备完全一致（`VERSION/PATCHLEVEL/SUBLEVEL = 5/10/43`）。
+
+```bash
+cd <src>/kernel
+cp ~/config .config          # 设备侧 zcat /proc/config.gz，2352 项
+make ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+     CROSS_COMPILE=aarch64-linux-android- olddefconfig
+make ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+     CROSS_COMPILE=aarch64-linux-android- modules_prepare -j$(nproc)
+```
+
+产物 `vermagic: 5.10.43 SMP preempt mod_unload modversions aarch64`，与
+`uname -r` 一致。
+
+**注意几点**：
+
+- 源码 Makefile 把 `CLANG_PREBUILTS_PATH` 硬编码成
+  `$(srctree)/../../prebuilts/clang/host/linux-x86/clang-r416183b1/`。
+  由于 `srctree` 是 `kernel/`，`../../` 会跑到**源码目录之外**——
+  本机是 `/home/deepseek/prebuilts/...`。放对位置或改 Makefile 均可。
+- **不需要**原厂 `clang-r416183b1`。本机用 NDK r29 的 clang 21 编出来的 .ko
+  能正常加载；`vermagic` 只带主版本号，编译器小版本不影响。
+- **不需要** `Module.symvers`。`CONFIG_MODVERSIONS=y` 但镜像里没有任何
+  `__crc_*` 符号、也没有 `__start___versions`/`__stop___versions` 段，
+  反汇编 `check_version` 显示 `cbz x2, <skip>` —— `__versions` 为空时直接
+  返回 0，逐符号 CRC 比对根本不会发生。
+- 主机依赖：`bison flex libssl-dev`（`libssl-dev` 是 `scripts/sign-file`
+  要的，即使不签名也要编）。
+
+### 与 LIO-AL00-Proot 结论的关系
+
+那边写「KernelSU 不可用」，实测下来**能加载模块，这一点不成立**；
+真正卡住的是 KernelSU 的 **supercall 通道依赖 reboot kprobe**
+（`supercall/supercall.c` 里 `register_kprobe(&reboot_kp)` 是 `ksu_install_fd()`
+的唯一入口），而本机 `CONFIG_KPROBES is not set`。
+所以「加载失败」和「加载了但管理器读不到」是两件事，前者本机可解。
+
 ## 已知限制
 
 - 每次重启后需重跑（临时 root，不改分区/BL）；`/dev/.hagisk_dev/hu` 在 tmpfs 上，重启即失。
