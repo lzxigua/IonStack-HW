@@ -273,6 +273,30 @@ make ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
 的唯一入口），而本机 `CONFIG_KPROBES is not set`。
 所以「加载失败」和「加载了但管理器读不到」是两件事，前者本机可解。
 
+## KernelSU 适配（2026-12-16）
+
+本内核**可以**加载 KernelSU 模块，`initstate=live`：
+
+```
+$ insmod /data/local/tmp/kernelsu.ko klv=0xffffffdc6eabe100
+rc=0
+$ cat /proc/modules | grep kernelsu
+kernelsu 155648 0 - Live 0xffffffdc37fef000 (OE)
+$ cat /sys/module/kernelsu/initstate
+live
+```
+
+完整适配说明与补丁见
+[contrib/kernelsu-hm51043/](../contrib/kernelsu-hm51043/README.md)。
+
+`fops.c` 的 `gate:` 块之后会额外把 `kallsyms_lookup_name` 的运行时地址
+写进 `/data/local/tmp/klv.addr`，因为 `kptr_restrict=2` 时连 uid 0 都读不到
+`/proc/kallsyms`，而这个地址是 `symshim` 唯一需要的输入。
+
+**注意**：模块能加载，但 supercall 通道仍缺（它只由 reboot kprobe 安装，
+而本机没有 `CONFIG_KPROBES`），所以管理器还读不到数据。这与上面的模块
+加载是两件事。
+
 ## 已知限制
 
 - 每次重启后需重跑（临时 root，不改分区/BL）；`/dev/.hagisk_dev/hu` 在 tmpfs 上，重启即失。

@@ -34,6 +34,7 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 模块职责、规范、**移植契约** |
 | [OPTIMIZATION.md](OPTIMIZATION.md) | 记录 /数据 /归因 |
 | [next.md](next.md) | 进展与变更日志 |
+| [contrib/kernelsu-hm51043/](contrib/kernelsu-hm51043/README.md) | 让 KernelSU 在本内核上编译并加载的适配（mod 已 `initstate=live`） |
 | NOTICE / LICENSE | 许可 |
 
 ## 能力

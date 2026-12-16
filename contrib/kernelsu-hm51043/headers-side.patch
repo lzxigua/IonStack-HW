@@ -1,0 +1,90 @@
+--- a/security/selinux/ss/context.h	2026-12-16 21:49:22.774702743 +0800
++++ b/security/selinux/ss/context.h	2026-12-16 21:53:56.085356996 +0800
+@@ -16,6 +16,14 @@
+ #ifndef _SS_CONTEXT_H_
+ #define _SS_CONTEXT_H_
+ 
++/* KSU shim: HarmonyOS does not export these; call through the runtime
++ * pointers that symshim resolves.  The .c files include symshim.h first. */
++extern void (*ksu_shadow_ebitmap_destroy)(struct ebitmap *e);
++extern int (*ksu_shadow_ebitmap_cmp)(struct ebitmap *a, struct ebitmap *b);
++extern int (*ksu_shadow_ebitmap_contains)(struct ebitmap *a, struct ebitmap *b, unsigned int n);
++extern int (*ksu_shadow___hashtab_insert)(struct hashtab *h, struct hashtab_node **d, void *k, void *v);
++extern struct sidtab_entry *(*ksu_shadow_sidtab_search_entry)(struct sidtab *s, unsigned int sid);
++
+ #include "ebitmap.h"
+ #include "mls_types.h"
+ #include "security.h"
+@@ -50,7 +58,7 @@
+ 	dst->range.level[1].sens = src->range.level[1].sens;
+ 	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[1].cat, false);
+ 	if (rc)
+-		ebitmap_destroy(&dst->range.level[0].cat);
++		(ksu_shadow_ebitmap_destroy)(&dst->range.level[0].cat);
+ out:
+ 	return rc;
+ }
+@@ -70,7 +78,7 @@
+ 	dst->range.level[1].sens = src->range.level[0].sens;
+ 	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[0].cat, false);
+ 	if (rc)
+-		ebitmap_destroy(&dst->range.level[0].cat);
++		(ksu_shadow_ebitmap_destroy)(&dst->range.level[0].cat);
+ out:
+ 	return rc;
+ }
+@@ -92,7 +100,7 @@
+ 	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[1].cat,
+ 			 HKIP_SELINUX_EBITMAP_RO);
+ 	if (rc)
+-		ebitmap_destroy(&dst->range.level[0].cat);
++		(ksu_shadow_ebitmap_destroy)(&dst->range.level[0].cat);
+ out:
+ 	return rc;
+ }
+@@ -132,15 +140,15 @@
+ static inline int mls_context_cmp(struct context *c1, struct context *c2)
+ {
+ 	return ((c1->range.level[0].sens == c2->range.level[0].sens) &&
+-		ebitmap_cmp(&c1->range.level[0].cat, &c2->range.level[0].cat) &&
++		(ksu_shadow_ebitmap_cmp)(&c1->range.level[0].cat, &c2->range.level[0].cat) &&
+ 		(c1->range.level[1].sens == c2->range.level[1].sens) &&
+-		ebitmap_cmp(&c1->range.level[1].cat, &c2->range.level[1].cat));
++		(ksu_shadow_ebitmap_cmp)(&c1->range.level[1].cat, &c2->range.level[1].cat));
+ }
+ 
+ static inline void mls_context_destroy(struct context *c)
+ {
+-	ebitmap_destroy(&c->range.level[0].cat);
+-	ebitmap_destroy(&c->range.level[1].cat);
++	(ksu_shadow_ebitmap_destroy)(&c->range.level[0].cat);
++	(ksu_shadow_ebitmap_destroy)(&c->range.level[1].cat);
+ 	mls_context_init(c);
+ }
+ 
+--- a/security/selinux/ss/hashtab.h	2026-12-16 21:49:22.782941904 +0800
++++ b/security/selinux/ss/hashtab.h	2026-12-16 21:53:56.086734961 +0800
+@@ -11,6 +11,14 @@
+ #ifndef _SS_HASHTAB_H_
+ #define _SS_HASHTAB_H_
+ 
++/* KSU shim: HarmonyOS does not export these; call through the runtime
++ * pointers that symshim resolves.  The .c files include symshim.h first. */
++extern void (*ksu_shadow_ebitmap_destroy)(struct ebitmap *e);
++extern int (*ksu_shadow_ebitmap_cmp)(struct ebitmap *a, struct ebitmap *b);
++extern int (*ksu_shadow_ebitmap_contains)(struct ebitmap *a, struct ebitmap *b, unsigned int n);
++extern int (*ksu_shadow___hashtab_insert)(struct hashtab *h, struct hashtab_node **d, void *k, void *v);
++extern struct sidtab_entry *(*ksu_shadow_sidtab_search_entry)(struct sidtab *s, unsigned int sid);
++
+ #include <linux/types.h>
+ #include <linux/errno.h>
+ #include <linux/sched.h>
+@@ -83,7 +91,7 @@
+ 		cur = cur->next;
+ 	}
+ 
+-	return __hashtab_insert(h, prev ? &prev->next : &h->htable[hvalue],
++	return (ksu_shadow___hashtab_insert)(h, prev ? &prev->next : &h->htable[hvalue],
+ 				key, datum);
+ }
+ 
