@@ -1,6 +1,6 @@
 --- b/KernelSU/kernel/core/init.c	2026-11-15 14:20:40.758004100 +0800
-+++ a/drivers/kernelsu/core/init.c	2026-12-16 21:39:25.376801307 +0800
-@@ -1,265 +1,274 @@
++++ a/drivers/kernelsu/core/init.c	2026-12-16 22:52:07.412448221 +0800
+@@ -1,265 +1,276 @@
 -#include <linux/export.h>
 -#include <linux/fs.h>
 -#include <linux/kobject.h>
@@ -363,6 +363,8 @@
 +int __init kernelsu_init(void)
 +{
 +    int ret;
++
++    pr_err("KSUPROBE: kernelsu_init entered, klv_addr=%lx\n", ksu_klv_addr);
 +
 +    /* HarmonyOS does not export the SELinux internals KernelSU links against.
 +     * Resolve every one of them through symshim before anything else touches
@@ -5301,8 +5303,8 @@
 +    ksu_event_queue_close(ksu_sulog_get_queue());
 +}
 --- b/KernelSU/kernel/supercall/supercall.c	2026-11-15 14:20:40.985658000 +0800
-+++ a/drivers/kernelsu/supercall/supercall.c	2026-12-16 21:47:46.461861817 +0800
-@@ -1,165 +1,179 @@
++++ a/drivers/kernelsu/supercall/supercall.c	2026-12-16 22:24:32.000710275 +0800
+@@ -1,165 +1,249 @@
 -#include <linux/anon_inodes.h>
 -#include <linux/err.h>
 -#include <linux/fdtable.h>
@@ -5482,6 +5484,10 @@
 +#include <linux/syscalls.h>
 +#include <linux/task_work.h>
 +#include <linux/uaccess.h>
++#include <asm/unistd.h>
++#ifndef CONFIG_KPROBES
++#include "hook/syscall_hook.h"
++#endif
 +#include <linux/version.h>
 +
 +#include "uapi/supercall.h"
@@ -5620,23 +5626,81 @@
 +
 +#endif /* CONFIG_KPROBES */
 +
++#ifndef CONFIG_KPROBES
++/*
++ * No kprobes on this kernel, so the reboot hook goes through the syscall
++ * table instead.  ksu_syscall_table is resolved by ksu_syscall_hook_init(),
++ * which core/init.c calls well before this function.
++ *
++ * Difference from the kprobe version: a kprobe fires at syscall *entry*, so
++ * the return value has not been written to userspace yet and the fd has to be
++ * handed back from a task_work callback on the way out.  Replacing the table
++ * entry means we own the whole syscall, so copy_to_user works directly and no
++ * task_work is needed.
++ */
++static syscall_fn_t ksu_orig_reboot;
++
++static long ksu_reboot_hook(const struct pt_regs *regs)
++{
++    unsigned int magic1 = (unsigned int)PT_REGS_SYSCALL_PARM1(regs);
++    unsigned int magic2 = (unsigned int)PT_REGS_PARM2(regs);
++
++    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {
++        int __user *outp = (int __user *)PT_REGS_SYSCALL_PARM4(regs);
++        int fd = ksu_install_fd();
++
++        if (fd < 0)
++            return fd;
++        if (copy_to_user(outp, &fd, sizeof(fd))) {
++            pr_err("install fd reply err\n");
++            ksu_close_fd(fd);
++            return -EFAULT;
++        }
++        return 0;
++    }
++
++    /* Anything else is a real reboot: hand it to the original handler. */
++    if (ksu_orig_reboot)
++        return ksu_orig_reboot(regs);
++    return -ENOSYS;
++}
++#endif /* !CONFIG_KPROBES */
++
 +void __init ksu_supercalls_init(void)
 +{
-+    int rc;
-+
 +    ksu_supercall_dump_commands();
 +
 +#ifdef CONFIG_KPROBES
-+    rc = register_kprobe(&reboot_kp);
-+    if (rc) {
-+        pr_err("reboot kprobe failed: %d\n", rc);
-+    } else {
-+        pr_info("reboot kprobe registered successfully\n");
++    {
++        int rc = register_kprobe(&reboot_kp);
++        if (rc) {
++            pr_err("reboot kprobe failed: %d\n", rc);
++        } else {
++            pr_info("reboot kprobe registered successfully\n");
++        }
 +    }
 +#else
-+    (void)rc;
-+    pr_warn("no CONFIG_KPROBES: reboot hook unavailable\n");
-+    pr_warn("supercall FD must be installed by the loader, not via sys_reboot\n");
++    /* Install the syscall-table hook.  ksu_syscall_table_hook() returns
++     * silently if the table was never resolved, so check the pointer first. */
++    if (!ksu_syscall_table) {
++        pr_err("supercall: sys_call_table unresolved, cannot install reboot hook\n");
++        return;
++    }
++    {
++        syscall_fn_t before = READ_ONCE(ksu_syscall_table[__NR_reboot]);
++        ksu_syscall_table_hook(__NR_reboot, (syscall_fn_t)ksu_reboot_hook, &ksu_orig_reboot);
++        {
++            syscall_fn_t after = READ_ONCE(ksu_syscall_table[__NR_reboot]);
++            pr_info("supercall: table=%px nr_reboot=%d before=%px after=%px orig=%px "
++                    "hook=%px\n",
++                    (void *)ksu_syscall_table, __NR_reboot, (void *)before, (void *)after,
++                    (void *)ksu_orig_reboot, (void *)ksu_reboot_hook);
++            if (after != (syscall_fn_t)ksu_reboot_hook)
++                pr_err("supercall: reboot hook did NOT take\n");
++            else
++                pr_info("supercall: reboot hook installed\n");
++        }
++    }
 +#endif
 +}
 +
@@ -5644,6 +5708,14 @@
 +{
 +#ifdef CONFIG_KPROBES
 +    unregister_kprobe(&reboot_kp);
++#else
++    /* Put the original handler back.  ksu_syscall_hook_exit() also restores
++     * every recorded entry, but doing it here keeps the reboot path correct
++     * even if the module is torn down in an unusual order. */
++    if (ksu_orig_reboot) {
++        ksu_syscall_table_hook(__NR_reboot, ksu_orig_reboot, NULL);
++        ksu_orig_reboot = NULL;
++    }
 +#endif
 +    ksu_supercall_cleanup_state();
 +}

@@ -219,3 +219,97 @@ Possible directions, none implemented:
 
 The patches modify KernelSU (GPL-2.0). Huawei's kernel source is GPL-2.0 and is
 not redistributed here.
+
+---
+
+# 续：supercall 通道（未完成，2026-12-16 夜）
+
+目标：让管理器能拿到 `anon_inode:[ksu_driver]`。**当前状态：模块能加载，但
+`ksu_symshim_load_all()` 返回非零，init 提前退出，`supercalls_init()` 从未执行。**
+
+## 已完成
+
+`supercall/supercall.c` 增加了 `#ifndef CONFIG_KPROBES` 分支，用 syscall table
+替代 reboot kprobe：
+
+```c
+ksu_syscall_table_hook(__NR_reboot, ksu_reboot_hook, &ksu_orig_reboot);
+```
+
+比 kprobe 版**更简单**：接管整个 syscall 后 `copy_to_user` 直接可用，不需要
+`task_work_add` 延后回写。真实 reboot 转发给 `ksu_orig_reboot`。
+
+前提已验证：
+
+| 前提 | 状态 |
+|---|---|
+| `ksu_syscall_hook_init()` 在 late-load 下执行 | ✅ `core/init.c:159`，两个分支之前 |
+| `supercalls_init()` 在其后 | ✅ `core/init.c:171` |
+| `sys_call_table` 可解析 | ✅ `0x02e17aa0`，`ksu_resolve_symbol_for_functable_hook` |
+| `ksud` 调用约定 | ✅ `syscall(SYS_reboot, M1, M2, 0, &fd)` ↔ `PARM1/2/4` |
+
+## 卡点
+
+`kernelsu_init()` 里的 `ksu_symshim_load_all()` 失败，反汇编确认：
+
+```asm
+  1c: bl  printk
+  20: bl  ksu_symshim_load_all
+  24: cbnz w0, 8c          ← 走这里，直接返回错误
+```
+
+**但 `klv` 地址是对的**：
+
+```
+_text                = 0xffffffe329c80000
+kallsyms_lookup_name = 0xffffffe329ebe100
+offset               = 0x23e100   ✅ 与符号表一致
+init_task            = 0xffffffe32d1147c0
+offset               = 0x34947c0  ✅ 一致
+```
+
+所以是 `ksu_sym()` 里调 `kallsyms_lookup_name` 时某个符号没找到，或调用本身
+出问题。已加文件诊断（见下）待确认。
+
+## 回来第一件事
+
+设备上加载的是旧模块，需要**重启**后重跑（模块**不能 `rmmod`**，会 panic）：
+
+```bash
+cd ~/IonStack-HW
+adb -s 192.168.31.96:5555 reboot && sleep 60
+./retry-exploit.sh --rounds 4          # 拿 root
+# 手动加载并读诊断
+KLV=$(adb -s 192.168.31.96:5555 shell '/dev/.hagisk_dev/hu -c "echo 1 > /proc/sys/kernel/kptr_restrict; grep -m1 \" kallsyms_lookup_name\$\" /proc/kallsyms"' | awk '{print $1}' | tr -d '\r')
+adb -s 192.168.31.96:5555 push ~/TAS-AL00_HarmonyOS4.2.0_Opensource/kernel/drivers/kernelsu/kernelsu.ko /data/local/tmp/kernelsu.ko
+adb -s 192.168.31.96:5555 shell "/dev/.hagisk_dev/hu -c \"insmod /data/local/tmp/kernelsu.ko klv=0x$KLV\""
+adb -s 192.168.31.96:5555 shell '/dev/.hagisk_dev/hu -c "cat /data/local/tmp/symshim.txt"'
+```
+
+`symshim.txt` 会写 `klv=... missing=N`，`missing` 是未解析符号数；配
+`dmesg | grep MISSING` 就能看到具体名字。
+
+## 两个踩过的坑
+
+**1. 构建必须清 `out/drivers/kernelsu/`**
+
+`M=` 构建把 `.o` 放在源码目录，但 `out/drivers/kernelsu/` 里的旧 `.o` 会被优先
+链接，导致改了代码却跑的是旧逻辑（表现为新加的日志字符串在 `.o` 里但不在
+`.ko` 里）。每次改代码要：
+
+```bash
+rm -rf out/drivers/kernelsu
+find kernel/drivers/kernelsu -name "*.o" -delete
+```
+
+**2. 模块日志前缀是 `KernelSU:` 不是 `kernelsu:`**
+
+`include/klog.h` 用 `pr_fmt(fmt) "KernelSU: " fmt`。用 `dmesg | grep kernelsu`
+会漏掉模块自己的日志，用 `-i` 或大写才对。另外 `dmesg -c` 清空后要**立刻**读，
+否则 WiFi/PCIe 的刷屏会把它挤出去。
+
+## 已知风险
+
+- **`rmmod kernelsu` 会 panic**：一次实测触发设备重启。只 `insmod`，换版本就重启。
+- exploit 成功率约 30-50%，`retry-exploit.sh` 会自动重试并在失败偶数轮重启。
+- 设备 loadavg 常态 40+，内存紧张时 UAF 可能连续失败（`errno=25`）。
